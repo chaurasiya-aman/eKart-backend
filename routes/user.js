@@ -5,6 +5,7 @@ import {
   deleteProfilePic,
   forgotPassword,
   getAllUser,
+  getAdminUserDetails,
   getUserById,
   login,
   logout,
@@ -38,6 +39,7 @@ router.put("/change-password/:email", changePassword);
 // router.post("/change-password", isAuthenticated, changePassword);
 
 router.get("/get-all", isAuthenticated, isAdmin, getAllUser);
+router.get("/admin/:userId/details", isAuthenticated, isAdmin, getAdminUserDetails);
 router.get("/get-user/:userId", isAuthenticated, getUserById);
 
 // update profile route

@@ -1,5 +1,7 @@
 import jwt from "jsonwebtoken";
+import mongoose from "mongoose";
 import { User } from "../models/user.js";
+import { Order } from "../models/order.js";
 import bcrypt from "bcryptjs";
 import { verifyEmail } from "../emailVerification/verifyEmail.js";
 import { Session } from "../models/sessionSchema.js";
@@ -7,6 +9,14 @@ import { sendOTPMail } from "../emailVerification/sendOtpMail.js";
 import { uploadToCloudinary } from "../utils/UploadImage.js";
 import cloudinary from "../utils/cloudinary.js";
 import { randomInt } from "node:crypto";
+import {
+  EMAIL_SEND_FAILED_CODE,
+  EMAIL_SERVICE_UNAVAILABLE_CODE,
+  OTP_SEND_FAILED_CODE,
+  isEmailSendError,
+  isEmailServiceError,
+  isOtpSendError,
+} from "../emailVerification/emailServiceError.js";
 
 const toSafeUser = (user) => {
   const safeUser = user.toObject ? user.toObject() : { ...user };
@@ -20,6 +30,15 @@ const PASSWORD_RESET_OTP_TTL_MS = 5 * 60 * 1000;
 const PASSWORD_RESET_VERIFICATION_TTL_MS = 10 * 60 * 1000;
 const OTP_RESEND_COOLDOWN_MS = 60 * 1000;
 const MAX_OTP_ATTEMPTS = 5;
+const ADMIN_USER_ORDER_LIMIT = 10;
+const ADMIN_USER_ORDER_MAX_LIMIT = 50;
+const ORDER_STATUS_GROUPS = {
+  all: null,
+  pending: ["placed", "processing"],
+  shipped: ["shipped"],
+  delivered: ["delivered"],
+  cancelled: ["cancelled"],
+};
 
 export const register = async (req, res) => {
   try {
@@ -34,6 +53,7 @@ export const register = async (req, res) => {
     ) {
       return res.status(400).json({
         success: false,
+        code: "VALIDATION_ERROR",
         message: "All fields are required",
       });
     }
@@ -41,6 +61,7 @@ export const register = async (req, res) => {
     if (!/^\S+@\S+\.\S+$/.test(email)) {
       return res.status(400).json({
         success: false,
+        code: "INVALID_EMAIL",
         message: "Invalid email format",
       });
     }
@@ -48,15 +69,17 @@ export const register = async (req, res) => {
     if (password.trim().length < 6) {
       return res.status(400).json({
         success: false,
+        code: "VALIDATION_ERROR",
         message: "Password must be at least 6 characters",
       });
     }
 
     const userExists = await User.findOne({ email });
     if (userExists) {
-      return res.status(400).json({
+      return res.status(409).json({
         success: false,
-        message: "User already exists",
+        code: "EMAIL_ALREADY_REGISTERED",
+        message: "This email is already registered. Please log in instead.",
       });
     }
 
@@ -76,18 +99,41 @@ export const register = async (req, res) => {
     newUser.token = token;
     await newUser.save();
 
-    res.status(200).json({
+    await verifyEmail(token, newUser);
+
+    return res.status(200).json({
       success: true,
       message: "User registered successfully",
     });
-
-    verifyEmail(token, newUser).catch((err) => {
-      console.error("Verify Email Error:", err);
-    });
   } catch (error) {
+    if (isEmailServiceError(error)) {
+      return res.status(503).json({
+        success: false,
+        code: EMAIL_SERVICE_UNAVAILABLE_CODE,
+        message: "Our email service is temporarily unavailable. Please try again later.",
+      });
+    }
+
+    if (isEmailSendError(error)) {
+      return res.status(502).json({
+        success: false,
+        code: EMAIL_SEND_FAILED_CODE,
+        message: "We couldn't send your verification email. Please try again later.",
+      });
+    }
+
+    if (error?.code === 11000) {
+      return res.status(409).json({
+        success: false,
+        code: "EMAIL_ALREADY_REGISTERED",
+        message: "This email is already registered. Please log in instead.",
+      });
+    }
+
     return res.status(500).json({
       success: false,
-      message: error.message,
+      code: "INTERNAL_ERROR",
+      message: "We couldn't complete registration. Please try again later.",
     });
   }
 };
@@ -168,18 +214,33 @@ export const reVerify = async (req, res) => {
     user.token = token;
     await user.save();
 
-    res.status(200).json({
+    await verifyEmail(token, user);
+
+    return res.status(200).json({
       success: true,
       message: "Verification email sent again",
     });
-
-    verifyEmail(token, user).catch((err) => {
-      console.error("ReVerify Email Error:", err);
-    });
   } catch (error) {
+    if (isEmailServiceError(error)) {
+      return res.status(503).json({
+        success: false,
+        code: EMAIL_SERVICE_UNAVAILABLE_CODE,
+        message: "Our email service is temporarily unavailable. Please try again later.",
+      });
+    }
+
+    if (isEmailSendError(error)) {
+      return res.status(502).json({
+        success: false,
+        code: EMAIL_SEND_FAILED_CODE,
+        message: "We couldn't send your verification email. Please try again later.",
+      });
+    }
+
     return res.status(500).json({
       success: false,
-      message: error.message,
+      code: "INTERNAL_ERROR",
+      message: "We couldn't resend your verification email. Please try again later.",
     });
   }
 };
@@ -302,45 +363,90 @@ export const forgotPassword = async (req, res) => {
   try {
     const email = req.body.email?.trim().toLowerCase();
 
-    if (!email) {
+    if (!email || !/^\S+@\S+\.\S+$/.test(email)) {
       return res.status(400).json({
         success: false,
-        message: "Email is required",
+        code: email ? "INVALID_EMAIL" : "VALIDATION_ERROR",
+        message: email ? "Invalid email format" : "Email is required",
       });
     }
 
     const user = await User.findOne({ email });
-    if (user) {
-      const now = Date.now();
-      if (user.otpRequestedAt && now - user.otpRequestedAt.getTime() < OTP_RESEND_COOLDOWN_MS) {
-        return res.status(200).json({
-          success: true,
-          message: "If the account exists, a reset code will be sent",
+    if (!user) {
+      return res.status(404).json({
+        success: false,
+        code: "EMAIL_NOT_REGISTERED",
+        message: "No account found with this email address. Please check your email or register a new account.",
+      });
+    }
+
+    const now = Date.now();
+    if (user.otpRequestedAt && now - user.otpRequestedAt.getTime() < OTP_RESEND_COOLDOWN_MS) {
+      return res.status(200).json({
+        success: true,
+        message: "A reset code was sent recently. Please check your email.",
+      });
+    }
+
+    const previousOtpState = {
+      otp: user.otp,
+      otpExpiry: user.otpExpiry,
+      otpRequestedAt: user.otpRequestedAt,
+      otpAttempts: user.otpAttempts,
+      isOtpVerified: user.isOtpVerified,
+      otpVerifiedExpiry: user.otpVerifiedExpiry,
+    };
+    const otp = randomInt(0, 1_000_000).toString().padStart(6, "0");
+    user.otp = await bcrypt.hash(otp, 10);
+    user.otpExpiry = new Date(now + PASSWORD_RESET_OTP_TTL_MS);
+    user.otpRequestedAt = new Date(now);
+    user.otpAttempts = 0;
+    user.isOtpVerified = false;
+    user.otpVerifiedExpiry = null;
+    await user.save();
+
+    try {
+      await sendOTPMail(user, otp);
+    } catch (error) {
+      Object.assign(user, previousOtpState);
+      try {
+        await user.save();
+      } catch {
+        console.error("Could not restore password reset state after email failure");
+        return res.status(500).json({
+          success: false,
+          code: "INTERNAL_ERROR",
+          message: "We couldn't complete your request. Please try again later.",
         });
       }
 
-      const otp = randomInt(0, 1_000_000).toString().padStart(6, "0");
-      user.otp = await bcrypt.hash(otp, 10);
-      user.otpExpiry = new Date(now + PASSWORD_RESET_OTP_TTL_MS);
-      user.otpRequestedAt = new Date(now);
-      user.otpAttempts = 0;
-      user.isOtpVerified = false;
-      user.otpVerifiedExpiry = null;
-      await user.save();
+      if (isEmailServiceError(error)) {
+        return res.status(503).json({
+          success: false,
+          code: EMAIL_SERVICE_UNAVAILABLE_CODE,
+          message: "Our email service is temporarily unavailable. Please try again later.",
+        });
+      }
+      if (isOtpSendError(error)) {
+        return res.status(502).json({
+          success: false,
+          code: OTP_SEND_FAILED_CODE,
+          message: "We couldn't send your password reset code. Please try again later.",
+        });
+      }
 
-      sendOTPMail(user, otp).catch((err) => {
-        console.error("OTP Mail Error:", err.message);
-      });
+      throw error;
     }
 
     return res.status(200).json({
       success: true,
-      message: "If the account exists, a reset code will be sent",
+      message: "Password reset code sent successfully",
     });
   } catch (error) {
-    return res.status(400).json({
+    return res.status(500).json({
       success: false,
-      message: error.message,
+      code: "INTERNAL_ERROR",
+      message: "We couldn't complete your request. Please try again later.",
     });
   }
 };
@@ -507,6 +613,132 @@ export const getAllUser = async (req, res) => {
     return res.status(500).json({
       success: false,
       message: error.message,
+    });
+  }
+};
+
+export const getAdminUserDetails = async (req, res) => {
+  const { userId } = req.params;
+  const group = req.query.group || "all";
+
+  if (!/^[\da-f]{24}$/i.test(userId)) {
+    return res.status(400).json({
+      success: false,
+      code: "INVALID_USER_ID",
+      message: "The selected user ID is invalid.",
+    });
+  }
+
+  if (typeof group !== "string" || !Object.hasOwn(ORDER_STATUS_GROUPS, group)) {
+    return res.status(400).json({
+      success: false,
+      code: "INVALID_ORDER_GROUP",
+      message: "Choose a valid order status filter.",
+    });
+  }
+
+  const parsePositiveInteger = (value, fallback) => {
+    if (value === undefined) return fallback;
+    if (typeof value !== "string" || !/^[1-9]\d*$/.test(value)) return null;
+    const parsed = Number(value);
+    return Number.isSafeInteger(parsed) ? parsed : null;
+  };
+  const page = parsePositiveInteger(req.query.page, 1);
+  const requestedLimit = parsePositiveInteger(
+    req.query.limit,
+    ADMIN_USER_ORDER_LIMIT,
+  );
+
+  if (!page || !requestedLimit) {
+    return res.status(400).json({
+      success: false,
+      code: "INVALID_PAGINATION",
+      message: "Page and page size must be positive integers.",
+    });
+  }
+
+  const limit = Math.min(requestedLimit, ADMIN_USER_ORDER_MAX_LIMIT);
+
+  try {
+    const user = await User.findById(userId)
+      .select(
+        "firstName lastName email role profilePic isVerified phoneNo address city zipCode about createdAt updatedAt",
+      )
+      .lean();
+
+    if (!user) {
+      return res.status(404).json({
+        success: false,
+        code: "USER_NOT_FOUND",
+        message: "User not found.",
+      });
+    }
+
+    const userObjectId = new mongoose.Types.ObjectId(userId);
+    const orderFilter = { user: userObjectId };
+    const statuses = ORDER_STATUS_GROUPS[group];
+    if (statuses) orderFilter.status = { $in: statuses };
+
+    const [orders, total, statusCounts] = await Promise.all([
+      Order.find(orderFilter)
+        .sort({ createdAt: -1, _id: -1 })
+        .skip((page - 1) * limit)
+        .limit(limit)
+        .populate(
+          "items.productId",
+          "productName productImage productPrice category brand",
+        )
+        .lean(),
+      Order.countDocuments(orderFilter),
+      Order.aggregate([
+        { $match: { user: userObjectId } },
+        {
+          $group: {
+            _id: "$status",
+            count: { $sum: 1 },
+            totalAmount: { $sum: "$total" },
+          },
+        },
+      ]),
+    ]);
+
+    const countsByStatus = Object.fromEntries(
+      statusCounts.map(({ _id, count, totalAmount }) => [
+        _id,
+        { count, totalAmount },
+      ]),
+    );
+    const counts = {
+      all: statusCounts.reduce((sum, item) => sum + item.count, 0),
+      pendingProcessing:
+        (countsByStatus.placed?.count || 0) +
+        (countsByStatus.processing?.count || 0),
+      shipped: countsByStatus.shipped?.count || 0,
+      delivered: countsByStatus.delivered?.count || 0,
+      cancelled: countsByStatus.cancelled?.count || 0,
+      totalOrderValue: statusCounts.reduce(
+        (sum, item) => sum + item.totalAmount,
+        0,
+      ),
+    };
+
+    return res.status(200).json({
+      success: true,
+      user,
+      orders,
+      orderCounts: counts,
+      pagination: {
+        page,
+        limit,
+        total,
+        totalPages: Math.ceil(total / limit),
+      },
+    });
+  } catch {
+    return res.status(500).json({
+      success: false,
+      code: "USER_DETAILS_LOAD_FAILED",
+      message: "We couldn't load this user's details. Please try again.",
     });
   }
 };

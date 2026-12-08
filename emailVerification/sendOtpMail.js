@@ -1,4 +1,5 @@
 import sendMail from "../config/mailer.js";
+import { toEmailDeliveryError } from "./emailServiceError.js";
 
 export const sendOTPMail = async (user, otp) => {
   try {
@@ -28,7 +29,8 @@ export const sendOTPMail = async (user, otp) => {
     console.log("OTP Email Sent:", info.id);
     return info;
   } catch (error) {
-    console.error("OTP Mail Error:", error.message);
-    throw new Error(error?.message || "Unable to send OTP email");
+    const deliveryError = toEmailDeliveryError(error, { otp: true });
+    console.error("OTP email delivery failed:", deliveryError.code);
+    throw deliveryError;
   }
 };

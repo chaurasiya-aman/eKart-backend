@@ -1,5 +1,6 @@
 import sendMail from "../config/mailer.js";
 import "dotenv/config";
+import { toEmailDeliveryError } from "./emailServiceError.js";
 
 export const verifyEmail = async (token, user) => {
   try {
@@ -36,7 +37,8 @@ export const verifyEmail = async (token, user) => {
     console.log("Verification Email Sent:", info.id);
     return info;
   } catch (error) {
-    console.error("Verification Mail Error:", error.message);
-    throw new Error(error?.message || "Unable to send verification email");
+    const deliveryError = toEmailDeliveryError(error);
+    console.error("Verification email delivery failed:", deliveryError.code);
+    throw deliveryError;
   }
 };

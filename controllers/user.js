@@ -8,7 +8,7 @@ import { Session } from "../models/sessionSchema.js";
 import { sendOTPMail } from "../emailVerification/sendOtpMail.js";
 import { uploadToCloudinary } from "../utils/UploadImage.js";
 import cloudinary from "../utils/cloudinary.js";
-import { randomInt } from "node:crypto";
+import { randomInt, randomUUID } from "node:crypto";
 import {
   EMAIL_SEND_FAILED_CODE,
   EMAIL_SERVICE_UNAVAILABLE_CODE,
@@ -20,7 +20,15 @@ import {
 
 const toSafeUser = (user) => {
   const safeUser = user.toObject ? user.toObject() : { ...user };
-  for (const field of ["password", "otp", "otpExpiry", "otpRequestedAt", "otpAttempts", "otpVerifiedExpiry", "token"]) {
+  for (const field of [
+    "password",
+    "otp",
+    "otpExpiry",
+    "otpRequestedAt",
+    "otpAttempts",
+    "otpVerifiedExpiry",
+    "token",
+  ]) {
     delete safeUser[field];
   }
   return safeUser;
@@ -39,7 +47,6 @@ const ORDER_STATUS_GROUPS = {
   delivered: ["delivered"],
   cancelled: ["cancelled"],
 };
-
 export const register = async (req, res) => {
   try {
     const { firstName, lastName, password } = req.body;
@@ -85,7 +92,7 @@ export const register = async (req, res) => {
 
     const hashedPassword = await bcrypt.hash(password, 10);
 
-    const newUser = await User.create({
+    const newUser = new User({
       firstName,
       lastName,
       email,
@@ -97,9 +104,9 @@ export const register = async (req, res) => {
     });
 
     newUser.token = token;
-    await newUser.save();
 
     await verifyEmail(token, newUser);
+    await newUser.save();
 
     return res.status(200).json({
       success: true,
@@ -110,7 +117,8 @@ export const register = async (req, res) => {
       return res.status(503).json({
         success: false,
         code: EMAIL_SERVICE_UNAVAILABLE_CODE,
-        message: "Our email service is temporarily unavailable. Please try again later.",
+        message:
+          "Our email service is temporarily unavailable. Please try again later.",
       });
     }
 
@@ -118,7 +126,8 @@ export const register = async (req, res) => {
       return res.status(502).json({
         success: false,
         code: EMAIL_SEND_FAILED_CODE,
-        message: "We couldn't send your verification email. Please try again later.",
+        message:
+          "We couldn't send your verification email. Please try again later.",
       });
     }
 
@@ -148,6 +157,10 @@ export const verify = async (req, res) => {
     } catch (e) {
       return res.status(400).json({
         success: false,
+        code:
+          e.name === "TokenExpiredError"
+            ? "TOKEN_EXPIRED"
+            : "INVALID_VERIFICATION_TOKEN",
         message:
           e.name === "TokenExpiredError"
             ? "Registration token has expired"
@@ -160,6 +173,7 @@ export const verify = async (req, res) => {
     if (!user) {
       return res.status(400).json({
         success: false,
+        code: "INVALID_VERIFICATION_TOKEN",
         message: "Invalid or already used verification token",
       });
     }
@@ -183,16 +197,17 @@ export const verify = async (req, res) => {
 export const reVerify = async (req, res) => {
   try {
     const email = req.body.email?.trim().toLowerCase();
-    
-    if (!email) {
+
+    if (!email || !/^\S+@\S+\.\S+$/.test(email)) {
       return res.status(400).json({
         success: false,
-        message: "Email is required",
+        code: email ? "INVALID_EMAIL" : "VALIDATION_ERROR",
+        message: email ? "Enter a valid email address." : "Email is required",
       });
     }
-    
+
     const user = await User.findOne({ email });
-    
+
     if (!user) {
       return res.status(400).json({
         success: false,
@@ -201,13 +216,15 @@ export const reVerify = async (req, res) => {
     }
 
     if (user.isVerified) {
-      return res.status(200).json({
-        success: true,
+      return res.status(409).json({
+        success: false,
+        code: "EMAIL_ALREADY_VERIFIED",
         message: "Email already verified",
       });
     }
 
     const token = jwt.sign({ id: user._id }, process.env.SECRET_KEY, {
+      jwtid: randomUUID(),
       expiresIn: "10m",
     });
 
@@ -218,14 +235,16 @@ export const reVerify = async (req, res) => {
 
     return res.status(200).json({
       success: true,
-      message: "Verification email sent again",
+      code: "EMAIL_VERIFICATION_SENT",
+      message: "Verification email sent successfully.",
     });
   } catch (error) {
     if (isEmailServiceError(error)) {
       return res.status(503).json({
         success: false,
         code: EMAIL_SERVICE_UNAVAILABLE_CODE,
-        message: "Our email service is temporarily unavailable. Please try again later.",
+        message:
+          "Our email service is temporarily unavailable. Please try again later.",
       });
     }
 
@@ -233,14 +252,16 @@ export const reVerify = async (req, res) => {
       return res.status(502).json({
         success: false,
         code: EMAIL_SEND_FAILED_CODE,
-        message: "We couldn't send your verification email. Please try again later.",
+        message:
+          "We couldn't send your verification email. Please try again later.",
       });
     }
 
     return res.status(500).json({
       success: false,
       code: "INTERNAL_ERROR",
-      message: "We couldn't resend your verification email. Please try again later.",
+      message:
+        "We couldn't resend your verification email. Please try again later.",
     });
   }
 };
@@ -261,7 +282,8 @@ export const login = async (req, res) => {
     if (!user) {
       return res.status(404).json({
         success: false,
-        message: "No account is registered with this email. Please sign up first.",
+        message:
+          "No account is registered with this email. Please sign up first.",
       });
     }
 
@@ -276,6 +298,7 @@ export const login = async (req, res) => {
     if (!user.isVerified) {
       return res.status(400).json({
         success: false,
+        code: "EMAIL_NOT_VERIFIED",
         message: "Please verify your account first",
       });
     }
@@ -286,13 +309,21 @@ export const login = async (req, res) => {
     await Session.deleteMany({ userId: user._id });
     const session = await Session.create({ userId: user._id });
 
-    const accessToken = jwt.sign({ id: user._id, sid: session._id }, process.env.SECRET_KEY, {
-      expiresIn: accessTokenExpirySeconds,
-    });
+    const accessToken = jwt.sign(
+      { id: user._id, sid: session._id },
+      process.env.SECRET_KEY,
+      {
+        expiresIn: accessTokenExpirySeconds,
+      },
+    );
 
-    const refreshToken = jwt.sign({ id: user._id, sid: session._id }, process.env.SECRET_KEY, {
-      expiresIn: refreshTokenExpirySeconds,
-    });
+    const refreshToken = jwt.sign(
+      { id: user._id, sid: session._id },
+      process.env.SECRET_KEY,
+      {
+        expiresIn: refreshTokenExpirySeconds,
+      },
+    );
 
     const isProduction = process.env.NODE_ENV === "production";
 
@@ -376,20 +407,25 @@ export const forgotPassword = async (req, res) => {
       return res.status(404).json({
         success: false,
         code: "EMAIL_NOT_REGISTERED",
-        message: "No account found with this email address. Please check your email or register a new account.",
+        message:
+          "No account found with this email address. Please check your email or register a new account.",
       });
     }
 
-    if(user.isVerified === false) {
+    if (user.isVerified === false) {
       return res.status(400).json({
         success: false,
         code: "EMAIL_NOT_VERIFIED",
-        message: "Your email is not verified. Please verify your email before requesting a password reset.",
+        message:
+          "Your email is not verified. Please verify your email before requesting a password reset.",
       });
     }
 
     const now = Date.now();
-    if (user.otpRequestedAt && now - user.otpRequestedAt.getTime() < OTP_RESEND_COOLDOWN_MS) {
+    if (
+      user.otpRequestedAt &&
+      now - user.otpRequestedAt.getTime() < OTP_RESEND_COOLDOWN_MS
+    ) {
       return res.status(200).json({
         success: true,
         message: "A reset code was sent recently. Please check your email.",
@@ -420,7 +456,9 @@ export const forgotPassword = async (req, res) => {
       try {
         await user.save();
       } catch {
-        console.error("Could not restore password reset state after email failure");
+        console.error(
+          "Could not restore password reset state after email failure",
+        );
         return res.status(500).json({
           success: false,
           code: "INTERNAL_ERROR",
@@ -432,14 +470,16 @@ export const forgotPassword = async (req, res) => {
         return res.status(503).json({
           success: false,
           code: EMAIL_SERVICE_UNAVAILABLE_CODE,
-          message: "Our email service is temporarily unavailable. Please try again later.",
+          message:
+            "Our email service is temporarily unavailable. Please try again later.",
         });
       }
       if (isOtpSendError(error)) {
         return res.status(502).json({
           success: false,
           code: OTP_SEND_FAILED_CODE,
-          message: "We couldn't send your password reset code. Please try again later.",
+          message:
+            "We couldn't send your password reset code. Please try again later.",
         });
       }
 
@@ -515,7 +555,9 @@ export const verifyOTP = async (req, res) => {
     user.otpExpiry = null;
     user.otpAttempts = 0;
     user.isOtpVerified = true;
-    user.otpVerifiedExpiry = new Date(Date.now() + PASSWORD_RESET_VERIFICATION_TTL_MS);
+    user.otpVerifiedExpiry = new Date(
+      Date.now() + PASSWORD_RESET_VERIFICATION_TTL_MS,
+    );
 
     await user.save();
 
@@ -611,7 +653,9 @@ export const getAllUser = async (req, res) => {
     }
 
     const users = await User.find({})
-      .select("-password -otp -otpExpiry -otpRequestedAt -otpAttempts -otpVerifiedExpiry -token -isOtpVerified")
+      .select(
+        "-password -otp -otpExpiry -otpRequestedAt -otpAttempts -otpVerifiedExpiry -token -isOtpVerified",
+      )
       .lean();
     return res.status(200).json({
       success: true,
@@ -903,9 +947,14 @@ export const updateProfilePic = async (req, res) => {
     await user.save();
 
     if (previousProfilePicPublicId) {
-      await cloudinary.uploader.destroy(previousProfilePicPublicId).catch((error) => {
-        console.error("Previous profile image cleanup failed:", error.message);
-      });
+      await cloudinary.uploader
+        .destroy(previousProfilePicPublicId)
+        .catch((error) => {
+          console.error(
+            "Previous profile image cleanup failed:",
+            error.message,
+          );
+        });
     }
 
     return res.status(200).json({

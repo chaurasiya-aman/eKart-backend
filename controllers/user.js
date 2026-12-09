@@ -380,6 +380,14 @@ export const forgotPassword = async (req, res) => {
       });
     }
 
+    if(user.isVerified === false) {
+      return res.status(400).json({
+        success: false,
+        code: "EMAIL_NOT_VERIFIED",
+        message: "Your email is not verified. Please verify your email before requesting a password reset.",
+      });
+    }
+
     const now = Date.now();
     if (user.otpRequestedAt && now - user.otpRequestedAt.getTime() < OTP_RESEND_COOLDOWN_MS) {
       return res.status(200).json({

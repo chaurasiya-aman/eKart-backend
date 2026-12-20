@@ -17,35 +17,64 @@ import {
   verifyOTP,
 } from "../controllers/user.js";
 import { singleUpload } from "../middleware/multer.js";
+import {
+  registerLimiter,
+  verifyEmailLimiter,
+  reVerifyLimiter,
+  loginLimiter,
+  forgotPasswordLimiter,
+  verifyOTPLimiter,
+  changePasswordLimiter,
+} from "../middleware/rateLimiter.js";
 
 const router = express.Router();
 
-router.post("/register", register);
+router.post("/register", registerLimiter, register);
 
-router.post("/verify/:token", verify);
+router.post("/verify/:token", verifyEmailLimiter, verify);
 
-router.post("/reVerify", reVerify);
-router.post("/login", login);
+router.post("/reVerify", reVerifyLimiter, reVerify);
+
+router.post("/login", loginLimiter, login);
+
 router.post("/logout", isAuthenticated, logout);
 
 // Forgot password
-router.post("/forgot-password", forgotPassword);
-router.post("/verify-otp/:email", verifyOTP);
+router.post("/forgot-password", forgotPasswordLimiter, forgotPassword);
 
-// change password in case of forgot password
-router.put("/change-password/:email", changePassword);
- 
-// // change password for logged-in user 
+router.post("/verify-otp/:email", verifyOTPLimiter, verifyOTP);
+
+// Change password in case of forgot password
+router.put("/change-password/:email", changePasswordLimiter, changePassword);
+
+// Change password for logged-in user
 // router.post("/change-password", isAuthenticated, changePassword);
 
 router.get("/get-all", isAuthenticated, isAdmin, getAllUser);
-router.get("/admin/:userId/details", isAuthenticated, isAdmin, getAdminUserDetails);
+
+router.get(
+  "/admin/:userId/details",
+  isAuthenticated,
+  isAdmin,
+  getAdminUserDetails,
+);
+
 router.get("/get-user/:userId", isAuthenticated, getUserById);
 
-// update profile route
+// Update profile routes
 router.put("/profile/:id", isAuthenticated, updateUserDetails);
-router.put("/profile/:id/update-profile", isAuthenticated, singleUpload ,updateProfilePic);
 
-router.delete("/profile/:id/delete-profile-pic", isAuthenticated, deleteProfilePic);
+router.put(
+  "/profile/:id/update-profile",
+  isAuthenticated,
+  singleUpload,
+  updateProfilePic,
+);
+
+router.delete(
+  "/profile/:id/delete-profile-pic",
+  isAuthenticated,
+  deleteProfilePic,
+);
 
 export default router;

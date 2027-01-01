@@ -15,6 +15,7 @@ app.use((req, res, next) => {
   console.log("Socket IP:", req.socket.remoteAddress);
   console.log("Express IP:", req.ip);
   console.log("Forwarded For:", req.headers["x-forwarded-for"]);
+  console.log("CF Connecting IP:", req.headers["cf-connecting-ip"]);
 
   next();
 });

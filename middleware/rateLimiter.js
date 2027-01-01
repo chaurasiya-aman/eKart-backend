@@ -1,4 +1,4 @@
-import { rateLimit } from "express-rate-limit";
+import { rateLimit, ipKeyGenerator } from "express-rate-limit";
 
 const createRateLimiter = (windowMs, limit, keyGenerator) => {
   return rateLimit({
@@ -58,6 +58,12 @@ export const changePasswordLimiter = createRateLimiter(
 
 // Account-based rate limiters
 export const registerAccountLimiter = createRateLimiter(
+  15 * 60 * 1000,
+  5,
+  normalizeEmail
+);
+
+export const loginAccountLimiter = createRateLimiter(
   15 * 60 * 1000,
   5,
   normalizeEmail

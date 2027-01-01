@@ -1,14 +1,14 @@
 import jwt from "jsonwebtoken";
 import mongoose from "mongoose";
+import bcrypt from "bcryptjs";
+import { randomInt, randomUUID } from "node:crypto";
 import { User } from "../models/user.js";
 import { Order } from "../models/order.js";
-import bcrypt from "bcryptjs";
-import { verifyEmail } from "../emailVerification/verifyEmail.js";
 import { Session } from "../models/sessionSchema.js";
+import { verifyEmail } from "../emailVerification/verifyEmail.js";
 import { sendOTPMail } from "../emailVerification/sendOtpMail.js";
 import { uploadToCloudinary } from "../utils/UploadImage.js";
 import cloudinary from "../utils/cloudinary.js";
-import { randomInt, randomUUID } from "node:crypto";
 import {
   EMAIL_SEND_FAILED_CODE,
   EMAIL_SERVICE_UNAVAILABLE_CODE,
@@ -18,28 +18,13 @@ import {
   isOtpSendError,
 } from "../emailVerification/emailServiceError.js";
 
-const toSafeUser = (user) => {
-  const safeUser = user.toObject ? user.toObject() : { ...user };
-  for (const field of [
-    "password",
-    "otp",
-    "otpExpiry",
-    "otpRequestedAt",
-    "otpAttempts",
-    "otpVerifiedExpiry",
-    "token",
-  ]) {
-    delete safeUser[field];
-  }
-  return safeUser;
-};
-
 const PASSWORD_RESET_OTP_TTL_MS = 5 * 60 * 1000;
 const PASSWORD_RESET_VERIFICATION_TTL_MS = 10 * 60 * 1000;
 const OTP_RESEND_COOLDOWN_MS = 60 * 1000;
 const MAX_OTP_ATTEMPTS = 5;
 const ADMIN_USER_ORDER_LIMIT = 10;
 const ADMIN_USER_ORDER_MAX_LIMIT = 50;
+
 const ORDER_STATUS_GROUPS = {
   all: null,
   pending: ["placed", "processing"],
@@ -47,6 +32,30 @@ const ORDER_STATUS_GROUPS = {
   delivered: ["delivered"],
   cancelled: ["cancelled"],
 };
+
+// fields that must never be sent to the frontend
+const HIDDEN_FIELDS =
+  "-password -otp -otpExpiry -otpRequestedAt -otpAttempts -otpVerifiedExpiry -token -isOtpVerified";
+
+const toSafeUser = (user) => {
+  const safeUser = user.toObject();
+  for (const field of HIDDEN_FIELDS.split(" ")) {
+    delete safeUser[field.slice(1)];
+  }
+  return safeUser;
+};
+
+const getCookieOptions = () => {
+  const isProduction = process.env.NODE_ENV === "production";
+  return {
+    httpOnly: true,
+    secure: isProduction,
+    sameSite: isProduction ? "none" : "lax",
+    path: "/",
+  };
+};
+
+// REGISTER
 export const register = async (req, res) => {
   try {
     const { firstName, lastName, password } = req.body;
@@ -73,7 +82,7 @@ export const register = async (req, res) => {
       });
     }
 
-    if (password.trim().length < 6) {
+    if (password.length < 6) {
       return res.status(400).json({
         success: false,
         code: "VALIDATION_ERROR",
@@ -91,7 +100,6 @@ export const register = async (req, res) => {
     }
 
     const hashedPassword = await bcrypt.hash(password, 10);
-
     const newUser = new User({
       firstName,
       lastName,
@@ -102,7 +110,6 @@ export const register = async (req, res) => {
     const token = jwt.sign({ id: newUser._id }, process.env.SECRET_KEY, {
       expiresIn: "10m",
     });
-
     newUser.token = token;
 
     await verifyEmail(token, newUser);
@@ -113,6 +120,7 @@ export const register = async (req, res) => {
       message: "User registered successfully",
     });
   } catch (error) {
+    console.log("Registration error:", error);
     if (isEmailServiceError(error)) {
       return res.status(503).json({
         success: false,
@@ -147,6 +155,7 @@ export const register = async (req, res) => {
   }
 };
 
+// VERIFY EMAIL
 export const verify = async (req, res) => {
   try {
     const { token } = req.params;
@@ -155,21 +164,17 @@ export const verify = async (req, res) => {
     try {
       decoded = jwt.verify(token, process.env.SECRET_KEY);
     } catch (e) {
+      const expired = e.name === "TokenExpiredError";
       return res.status(400).json({
         success: false,
-        code:
-          e.name === "TokenExpiredError"
-            ? "TOKEN_EXPIRED"
-            : "INVALID_VERIFICATION_TOKEN",
-        message:
-          e.name === "TokenExpiredError"
-            ? "Registration token has expired"
-            : "Token verification failed",
+        code: expired ? "TOKEN_EXPIRED" : "INVALID_VERIFICATION_TOKEN",
+        message: expired
+          ? "Registration token has expired"
+          : "Token verification failed",
       });
     }
 
     const user = await User.findOne({ _id: decoded.id, token });
-
     if (!user) {
       return res.status(400).json({
         success: false,
@@ -187,13 +192,11 @@ export const verify = async (req, res) => {
       message: "Email verification successful",
     });
   } catch (error) {
-    return res.status(500).json({
-      success: false,
-      message: error.message,
-    });
+    return res.status(500).json({ success: false, message: error.message });
   }
 };
 
+// REVERIFY EMAIL
 export const reVerify = async (req, res) => {
   try {
     const email = req.body.email?.trim().toLowerCase();
@@ -207,12 +210,10 @@ export const reVerify = async (req, res) => {
     }
 
     const user = await User.findOne({ email });
-
     if (!user) {
-      return res.status(400).json({
-        success: false,
-        message: "User not found",
-      });
+      return res
+        .status(400)
+        .json({ success: false, message: "User not found" });
     }
 
     if (user.isVerified) {
@@ -227,11 +228,17 @@ export const reVerify = async (req, res) => {
       jwtid: randomUUID(),
       expiresIn: "10m",
     });
-
+    const oldToken = user.token;
     user.token = token;
     await user.save();
 
-    await verifyEmail(token, user);
+    try {
+      await verifyEmail(token, user);
+    } catch (error) {
+      user.token = oldToken; // email failed, so restore the old link
+      await user.save();
+      throw error; // the outer catch sends the error message
+    }
 
     return res.status(200).json({
       success: true,
@@ -266,16 +273,16 @@ export const reVerify = async (req, res) => {
   }
 };
 
+// LOGIN
 export const login = async (req, res) => {
   try {
     const { password } = req.body;
     const email = req.body.email?.trim().toLowerCase();
 
     if (!email || !password?.trim()) {
-      return res.status(400).json({
-        success: false,
-        message: "All fields are required",
-      });
+      return res
+        .status(400)
+        .json({ success: false, message: "All fields are required" });
     }
 
     const user = await User.findOne({ email });
@@ -303,44 +310,22 @@ export const login = async (req, res) => {
       });
     }
 
-    const accessTokenExpirySeconds = 10 * 24 * 60 * 60;
-    const refreshTokenExpirySeconds = 20 * 24 * 60 * 60;
-
-    await Session.deleteMany({ userId: user._id });
     const session = await Session.create({ userId: user._id });
+    const payload = { id: user._id, sid: session._id };
 
-    const accessToken = jwt.sign(
-      { id: user._id, sid: session._id },
-      process.env.SECRET_KEY,
-      {
-        expiresIn: accessTokenExpirySeconds,
-      },
-    );
-
-    const refreshToken = jwt.sign(
-      { id: user._id, sid: session._id },
-      process.env.SECRET_KEY,
-      {
-        expiresIn: refreshTokenExpirySeconds,
-      },
-    );
-
-    const isProduction = process.env.NODE_ENV === "production";
-
-    res.cookie("accessToken", accessToken, {
-      httpOnly: true,
-      secure: isProduction,
-      sameSite: isProduction ? "none" : "lax",
-      path: "/",
-      maxAge: accessTokenExpirySeconds * 1000,
+    const accessToken = jwt.sign(payload, process.env.SECRET_KEY, {
+      expiresIn: "10d",
+    });
+    const refreshToken = jwt.sign(payload, process.env.SECRET_KEY, {
+      expiresIn: "20d",
     });
 
+    const options = getCookieOptions();
+    const oneDay = 24 * 60 * 60 * 1000;
+    res.cookie("accessToken", accessToken, { ...options, maxAge: 10 * oneDay });
     res.cookie("refreshToken", refreshToken, {
-      httpOnly: true,
-      secure: isProduction,
-      sameSite: isProduction ? "none" : "lax",
-      path: "/",
-      maxAge: refreshTokenExpirySeconds * 1000,
+      ...options,
+      maxAge: 20 * oneDay,
     });
 
     return res.status(200).json({
@@ -349,47 +334,29 @@ export const login = async (req, res) => {
       user: toSafeUser(user),
     });
   } catch (error) {
-    return res.status(500).json({
-      success: false,
-      message: error.message,
-    });
+    return res.status(500).json({ success: false, message: error.message });
   }
 };
 
+// LOGOUT (the route must use isAuthenticated)
 export const logout = async (req, res) => {
   try {
-    const isProduction = process.env.NODE_ENV === "production";
+    const { sid } = jwt.decode(req.cookies.accessToken);
+    await Session.deleteOne({ _id: sid });
 
-    if (req.user?._id) {
-      await Session.deleteMany({ userId: req.user._id });
-    }
-
-    res.clearCookie("accessToken", {
-      httpOnly: true,
-      secure: isProduction,
-      sameSite: isProduction ? "none" : "lax",
-      path: "/",
-    });
-
-    res.clearCookie("refreshToken", {
-      httpOnly: true,
-      secure: isProduction,
-      sameSite: isProduction ? "none" : "lax",
-      path: "/",
-    });
+    res.clearCookie("accessToken", getCookieOptions());
+    res.clearCookie("refreshToken", getCookieOptions());
 
     return res.status(200).json({
       success: true,
       message: "User logged out successfully",
     });
   } catch (error) {
-    return res.status(500).json({
-      success: false,
-      message: error.message,
-    });
+    return res.status(500).json({ success: false, message: error.message });
   }
 };
 
+// FORGOT PASSWORD
 export const forgotPassword = async (req, res) => {
   try {
     const email = req.body.email?.trim().toLowerCase();
@@ -440,6 +407,7 @@ export const forgotPassword = async (req, res) => {
       isOtpVerified: user.isOtpVerified,
       otpVerifiedExpiry: user.otpVerifiedExpiry,
     };
+
     const otp = randomInt(0, 1_000_000).toString().padStart(6, "0");
     user.otp = await bcrypt.hash(otp, 10);
     user.otpExpiry = new Date(now + PASSWORD_RESET_OTP_TTL_MS);
@@ -452,19 +420,9 @@ export const forgotPassword = async (req, res) => {
     try {
       await sendOTPMail(user, otp);
     } catch (error) {
+      // email failed, so restore the old OTP state
       Object.assign(user, previousOtpState);
-      try {
-        await user.save();
-      } catch {
-        console.error(
-          "Could not restore password reset state after email failure",
-        );
-        return res.status(500).json({
-          success: false,
-          code: "INTERNAL_ERROR",
-          message: "We couldn't complete your request. Please try again later.",
-        });
-      }
+      await user.save();
 
       if (isEmailServiceError(error)) {
         return res.status(503).json({
@@ -474,6 +432,7 @@ export const forgotPassword = async (req, res) => {
             "Our email service is temporarily unavailable. Please try again later.",
         });
       }
+
       if (isOtpSendError(error)) {
         return res.status(502).json({
           success: false,
@@ -490,7 +449,7 @@ export const forgotPassword = async (req, res) => {
       success: true,
       message: "Password reset code sent successfully",
     });
-  } catch (error) {
+  } catch {
     return res.status(500).json({
       success: false,
       code: "INTERNAL_ERROR",
@@ -499,36 +458,27 @@ export const forgotPassword = async (req, res) => {
   }
 };
 
+// VERIFY OTP
 export const verifyOTP = async (req, res) => {
   try {
     const { otp } = req.body;
     const email = req.params.email?.trim().toLowerCase();
 
     if (!/^\d{6}$/.test(otp || "") || !email) {
-      return res.status(400).json({
-        success: false,
-        message: "All fields are required",
-      });
+      return res
+        .status(400)
+        .json({ success: false, message: "All fields are required" });
     }
 
     const user = await User.findOne({ email });
-
     if (!user || !user.otp || !user.otpExpiry) {
-      return res.status(400).json({
-        success: false,
-        message: "Invalid OTP request",
-      });
+      return res
+        .status(400)
+        .json({ success: false, message: "Invalid OTP request" });
     }
 
     if (user.otpExpiry < new Date()) {
-      user.otp = null;
-      user.otpExpiry = null;
-      user.otpAttempts = 0;
-      await user.save();
-      return res.status(400).json({
-        success: false,
-        message: "OTP expired",
-      });
+      return res.status(400).json({ success: false, message: "OTP expired" });
     }
 
     if (user.otpAttempts >= MAX_OTP_ATTEMPTS) {
@@ -538,17 +488,11 @@ export const verifyOTP = async (req, res) => {
       });
     }
 
-    if (!(await bcrypt.compare(otp, user.otp))) {
+    const isOtpValid = await bcrypt.compare(otp, user.otp);
+    if (!isOtpValid) {
       user.otpAttempts += 1;
-      if (user.otpAttempts >= MAX_OTP_ATTEMPTS) {
-        user.otp = null;
-        user.otpExpiry = null;
-      }
       await user.save();
-      return res.status(400).json({
-        success: false,
-        message: "Invalid OTP",
-      });
+      return res.status(400).json({ success: false, message: "Invalid OTP" });
     }
 
     user.otp = null;
@@ -558,76 +502,83 @@ export const verifyOTP = async (req, res) => {
     user.otpVerifiedExpiry = new Date(
       Date.now() + PASSWORD_RESET_VERIFICATION_TTL_MS,
     );
-
     await user.save();
 
-    return res.status(200).json({
-      success: true,
-      message: "OTP verified successfully",
+    const resetToken = jwt.sign(
+      { id: user._id, purpose: "password-reset" },
+      process.env.SECRET_KEY,
+      { expiresIn: "10m" },
+    );
+
+    res.cookie("resetToken", resetToken, {
+      ...getCookieOptions(),
+      maxAge: 10 * 60 * 1000,
     });
+
+    return res
+      .status(200)
+      .json({ success: true, message: "OTP verified successfully" });
   } catch (error) {
-    return res.status(400).json({
-      success: false,
-      message: error.message,
-    });
+    return res.status(500).json({ success: false, message: error.message });
   }
 };
 
+// CHANGE PASSWORD
 export const changePassword = async (req, res) => {
   try {
     const { newPassword, confirmPassword } = req.body;
+    const resetToken = req.cookies.resetToken;
     const email = req.params.email?.trim().toLowerCase();
 
     if (!newPassword?.trim() || !confirmPassword?.trim()) {
-      return res.status(400).json({
-        success: false,
-        message: "All fields are required",
-      });
+      return res
+        .status(400)
+        .json({ success: false, message: "All fields are required" });
     }
 
-    const trimmedPassword = newPassword.trim();
-    const trimmedConfirmPassword = confirmPassword.trim();
-
-    if (trimmedPassword.length < 6) {
+    if (newPassword.length < 6) {
       return res.status(400).json({
         success: false,
         message: "Password must be at least 6 characters",
       });
     }
 
-    if (trimmedPassword !== trimmedConfirmPassword) {
-      return res.status(400).json({
-        success: false,
-        message: "Passwords do not match",
-      });
+    if (newPassword !== confirmPassword) {
+      return res
+        .status(400)
+        .json({ success: false, message: "Passwords do not match" });
+    }
+
+    let decoded;
+    try {
+      decoded = jwt.verify(resetToken, process.env.SECRET_KEY);
+    } catch {
+      return res
+        .status(400)
+        .json({ success: false, message: "Please verify OTP first" });
     }
 
     const user = await User.findOne({ email });
 
-    if (!user) {
-      return res.status(400).json({
-        success: false,
-        message: "Invalid or expired reset request",
-      });
-    }
-
     if (
+      !user ||
+      decoded.purpose !== "password-reset" ||
+      decoded.id !== user._id.toString() ||
       !user.isOtpVerified ||
       !user.otpVerifiedExpiry ||
       user.otpVerifiedExpiry < new Date()
     ) {
-      return res.status(400).json({
-        success: false,
-        message: "Please verify OTP first",
-      });
+      return res
+        .status(400)
+        .json({ success: false, message: "Please verify OTP first" });
     }
 
-    user.password = await bcrypt.hash(trimmedPassword, 10);
-
+    user.password = await bcrypt.hash(newPassword, 10);
     user.isOtpVerified = false;
     user.otpVerifiedExpiry = null;
-
     await user.save();
+
+    // log out from all devices
     await Session.deleteMany({ userId: user._id });
 
     return res.status(200).json({
@@ -635,40 +586,21 @@ export const changePassword = async (req, res) => {
       message: "Password changed successfully",
     });
   } catch (error) {
-    return res.status(500).json({
-      success: false,
-      message: error.message || "Internal Server Error",
-    });
+    return res.status(500).json({ success: false, message: error.message });
   }
 };
 
+// GET ALL USERS (admin)
 export const getAllUser = async (req, res) => {
   try {
-    const user = await User.findOne({ email: req.user.email });
-    if (user.role !== "admin") {
-      return res.status(403).json({
-        success: false,
-        message: "Access denied, admins only",
-      });
-    }
-
-    const users = await User.find({})
-      .select(
-        "-password -otp -otpExpiry -otpRequestedAt -otpAttempts -otpVerifiedExpiry -token -isOtpVerified",
-      )
-      .lean();
-    return res.status(200).json({
-      success: true,
-      users,
-    });
+    const users = await User.find({}).select(HIDDEN_FIELDS).lean();
+    return res.status(200).json({ success: true, users });
   } catch (error) {
-    return res.status(500).json({
-      success: false,
-      message: error.message,
-    });
+    return res.status(500).json({ success: false, message: error.message });
   }
 };
 
+// GET ADMIN USER DETAILS
 export const getAdminUserDetails = async (req, res) => {
   const { userId } = req.params;
   const group = req.query.group || "all";
@@ -695,6 +627,7 @@ export const getAdminUserDetails = async (req, res) => {
     const parsed = Number(value);
     return Number.isSafeInteger(parsed) ? parsed : null;
   };
+
   const page = parsePositiveInteger(req.query.page, 1);
   const requestedLimit = parsePositiveInteger(
     req.query.limit,
@@ -760,6 +693,7 @@ export const getAdminUserDetails = async (req, res) => {
         { count, totalAmount },
       ]),
     );
+
     const counts = {
       all: statusCounts.reduce((sum, item) => sum + item.count, 0),
       pendingProcessing:
@@ -795,9 +729,11 @@ export const getAdminUserDetails = async (req, res) => {
   }
 };
 
+// GET USER BY ID
 export const getUserById = async (req, res) => {
   try {
     const { userId } = req.params;
+
     if (req.user._id.toString() !== userId && req.user.role !== "admin") {
       return res.status(403).json({
         success: false,
@@ -805,55 +741,27 @@ export const getUserById = async (req, res) => {
       });
     }
 
-    const user = await User.findById(userId).select(
-      "-otp -password -otpExpiry -otpRequestedAt -otpAttempts -otpVerifiedExpiry -token -isOtpVerified",
-    );
+    const user = await User.findById(userId).select(HIDDEN_FIELDS);
     if (!user) {
-      return res.status(400).json({
-        success: false,
-        message: "User not found",
-      });
+      return res
+        .status(404)
+        .json({ success: false, message: "User not found" });
     }
 
-    return res.status(200).json({
-      success: true,
-      user,
-    });
+    return res.status(200).json({ success: true, user });
   } catch (error) {
-    return res.status(400).json({
-      success: false,
-      message: error.message,
-    });
+    return res.status(400).json({ success: false, message: error.message });
   }
 };
 
+// UPDATE USER DETAILS
 export const updateUserDetails = async (req, res) => {
   try {
     const userId = req.params.id;
-    const currUser = req.user;
-
     const { firstName, lastName, about, phoneNo, address, city, zipCode } =
       req.body;
 
-    const existingUser = await User.findOne({ _id: userId }).select(
-      "-password -token -otp -otpExpiry -otpRequestedAt -otpAttempts -otpVerifiedExpiry -isOtpVerified",
-    );
-
-    if (!existingUser) {
-      return res.status(404).json({
-        success: false,
-        message: "User not found",
-      });
-    }
-
-    if (!req.cookies.accessToken) {
-      return res.status(400).json({
-        success: false,
-        message: "You must be logged in first",
-      });
-    }
-
-    if (currUser._id.toString() !== userId && currUser.role !== "admin") {
+    if (req.user._id.toString() !== userId && req.user.role !== "admin") {
       return res.status(403).json({
         success: false,
         message: "You don't have access to update the profile",
@@ -874,46 +782,38 @@ export const updateUserDetails = async (req, res) => {
       });
     }
 
-    existingUser.firstName = firstName || existingUser.firstName;
-    existingUser.lastName = lastName || existingUser.lastName;
-    existingUser.zipCode = zipCode;
-    existingUser.phoneNo = phoneNo;
-    existingUser.address = address;
-    existingUser.city = city;
-    if (about !== undefined) existingUser.about = about;
+    const user = await User.findById(userId);
+    if (!user) {
+      return res
+        .status(404)
+        .json({ success: false, message: "User not found" });
+    }
 
-    await existingUser.save();
+    user.firstName = firstName;
+    user.lastName = lastName;
+    user.phoneNo = phoneNo;
+    user.address = address;
+    user.city = city;
+    user.zipCode = zipCode;
+    if (about !== undefined) user.about = about;
+    await user.save();
 
     return res.status(200).json({
       success: true,
       message: "Profile updated successfully",
-      user: existingUser,
+      user: toSafeUser(user),
     });
   } catch (error) {
-    console.error("Profile update error:", error.message);
-    return res.status(500).json({
-      success: false,
-      message: error.message,
-    });
+    return res.status(500).json({ success: false, message: error.message });
   }
 };
 
+// UPDATE PROFILE PICTURE
 export const updateProfilePic = async (req, res) => {
   try {
     const userId = req.params.id;
-    const loggedInUser = req.user;
 
-    if (!req.cookies.accessToken) {
-      return res.status(400).json({
-        success: false,
-        message: "Please log in to update profile photo",
-      });
-    }
-
-    if (
-      loggedInUser._id.toString() !== userId &&
-      loggedInUser.role !== "admin"
-    ) {
+    if (req.user._id.toString() !== userId && req.user.role !== "admin") {
       return res.status(403).json({
         success: false,
         message: "You don't have access to update the profile",
@@ -922,39 +822,28 @@ export const updateProfilePic = async (req, res) => {
 
     const user = await User.findById(userId);
     if (!user) {
-      return res.status(404).json({
-        success: false,
-        message: "User not found",
-      });
+      return res
+        .status(404)
+        .json({ success: false, message: "User not found" });
     }
 
     if (!req.file) {
-      return res.status(400).json({
-        success: false,
-        message: "No image uploaded",
-      });
+      return res
+        .status(400)
+        .json({ success: false, message: "No image uploaded" });
     }
 
-    const cloudinaryResult = await uploadToCloudinary(
-      req.file.buffer,
-      "profile_pics",
-    );
+    const result = await uploadToCloudinary(req.file.buffer, "profile_pics");
+    const oldPublicId = user.profilePicPublicId;
 
-    const previousProfilePicPublicId = user.profilePicPublicId;
-    user.profilePic = cloudinaryResult.secure_url;
-    user.profilePicPublicId = cloudinaryResult.public_id;
-
+    user.profilePic = result.secure_url;
+    user.profilePicPublicId = result.public_id;
     await user.save();
 
-    if (previousProfilePicPublicId) {
-      await cloudinary.uploader
-        .destroy(previousProfilePicPublicId)
-        .catch((error) => {
-          console.error(
-            "Previous profile image cleanup failed:",
-            error.message,
-          );
-        });
+    if (oldPublicId) {
+      await cloudinary.uploader.destroy(oldPublicId).catch((error) => {
+        console.error("Previous profile image cleanup failed:", error.message);
+      });
     }
 
     return res.status(200).json({
@@ -963,29 +852,16 @@ export const updateProfilePic = async (req, res) => {
       profilePic: user.profilePic,
     });
   } catch (error) {
-    return res.status(500).json({
-      success: false,
-      message: error.message,
-    });
+    return res.status(500).json({ success: false, message: error.message });
   }
 };
 
+// DELETE PROFILE PICTURE
 export const deleteProfilePic = async (req, res) => {
   try {
     const userId = req.params.id;
-    const loggedInUser = req.user;
 
-    if (!req.cookies.accessToken) {
-      return res.status(400).json({
-        success: false,
-        message: "Please log in to update profile photo",
-      });
-    }
-
-    if (
-      loggedInUser._id.toString() !== userId &&
-      loggedInUser.role !== "admin"
-    ) {
+    if (req.user._id.toString() !== userId && req.user.role !== "admin") {
       return res.status(403).json({
         success: false,
         message: "You don't have access to update the profile",
@@ -994,19 +870,9 @@ export const deleteProfilePic = async (req, res) => {
 
     const user = await User.findById(userId);
     if (!user) {
-      return res.status(404).json({
-        success: false,
-        message: "User not found",
-      });
-    }
-
-    if (user.profilePicPublicId === "") {
-      return res.status(200).json({
-        success: true,
-        message: "Image is not uploaded or already deleted",
-        profilePicPublicId: "",
-        profilePic: "",
-      });
+      return res
+        .status(404)
+        .json({ success: false, message: "User not found" });
     }
 
     if (user.profilePicPublicId) {
@@ -1015,7 +881,6 @@ export const deleteProfilePic = async (req, res) => {
 
     user.profilePic = "";
     user.profilePicPublicId = "";
-
     await user.save();
 
     return res.status(200).json({
@@ -1025,9 +890,6 @@ export const deleteProfilePic = async (req, res) => {
       profilePic: "",
     });
   } catch (error) {
-    return res.status(500).json({
-      success: false,
-      message: error.message,
-    });
+    return res.status(500).json({ success: false, message: error.message });
   }
 };

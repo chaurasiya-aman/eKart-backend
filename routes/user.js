@@ -37,18 +37,13 @@ router.post("/reVerify", reVerifyLimiter, reVerify);
 
 router.post("/login", loginLimiter, login);
 
-router.post("/logout", isAuthenticated, logout);
+router.post("/logout", logout);
 
-// Forgot password
 router.post("/forgot-password", forgotPasswordLimiter, forgotPassword);
 
 router.post("/verify-otp/:email", verifyOTPLimiter, verifyOTP);
 
-// Change password in case of forgot password
 router.put("/change-password/:email", changePasswordLimiter, changePassword);
-
-// Change password for logged-in user
-// router.post("/change-password", isAuthenticated, changePassword);
 
 router.get("/get-all", isAuthenticated, isAdmin, getAllUser);
 

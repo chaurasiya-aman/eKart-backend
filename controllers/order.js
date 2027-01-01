@@ -11,7 +11,7 @@ const DEMO_PAYMENT_METHODS = new Set([
 
 export const createDemoOrder = async (req, res) => {
   try {
-    const { paymentMethod } = req.body;
+    const { paymentMethod, expectedPrices } = req.body;
 
     if (!DEMO_PAYMENT_METHODS.has(paymentMethod)) {
       return res.status(400).json({
@@ -35,8 +35,33 @@ export const createDemoOrder = async (req, res) => {
       });
     }
 
-    const cart = await Cart.findOne({ user: req.user._id }).populate("items.productId");
-    const items = (cart?.items || []).filter((item) => item?.productId);
+    const cart = await Cart.findOne({ user: req.user._id });
+    const originalProductIds = (cart?.items || []).map((item) =>
+      item.productId?.toString(),
+    );
+
+    if (cart) {
+      await cart.populate("items.productId");
+    }
+
+    const unavailableItems = (cart?.items || [])
+      .map((item, index) => ({ item, productId: originalProductIds[index] }))
+      .filter(({ item }) => !item.productId)
+      .map(({ item, productId }) => ({
+        productId,
+        quantity: item.quantity,
+      }));
+
+    if (unavailableItems.length > 0) {
+      return res.status(400).json({
+        success: false,
+        code: "PRODUCT_UNAVAILABLE",
+        message: "One or more products in your cart are no longer available.",
+        unavailableItems,
+      });
+    }
+
+    const items = cart?.items || [];
 
     if (!items.length) {
       return res.status(400).json({
@@ -45,9 +70,63 @@ export const createDemoOrder = async (req, res) => {
       });
     }
 
+    if (
+      !Array.isArray(expectedPrices) ||
+      expectedPrices.some(
+        (item) =>
+          !item ||
+          typeof item.productId !== "string" ||
+          typeof item.price !== "number" ||
+          !Number.isFinite(item.price),
+      )
+    ) {
+      return res.status(400).json({
+        success: false,
+        code: "INVALID_EXPECTED_PRICES",
+        message: "Current product prices are required to place this order",
+      });
+    }
+
+    const expectedPriceByProductId = new Map(
+      expectedPrices.map((item) => [String(item.productId), Number(item.price)]),
+    );
+    const priceChanges = [];
+
+    for (const item of items) {
+      const product = item.productId;
+      const productId = product._id.toString();
+      const expectedPrice = expectedPriceByProductId.get(productId);
+
+      if (!Number.isFinite(expectedPrice)) {
+        return res.status(400).json({
+          success: false,
+          code: "INVALID_EXPECTED_PRICES",
+          message: "A current price is missing for a cart product",
+        });
+      }
+
+      const currentPrice = Number(product.productPrice);
+      if (expectedPrice !== currentPrice) {
+        priceChanges.push({
+          productName: product.productName,
+          oldPrice: expectedPrice,
+          newPrice: currentPrice,
+        });
+      }
+    }
+
+    if (priceChanges.length > 0) {
+      return res.status(409).json({
+        success: false,
+        code: "PRICE_CHANGED",
+        message: "One or more product prices have changed",
+        priceChanges,
+      });
+    }
+
     const orderItems = items.map((item) => {
       const product = item.productId;
-      const unitPrice = Number(item.price ?? product.productPrice);
+      const unitPrice = Number(product.productPrice);
       const quantity = Number(item.quantity);
       return {
         productId: product._id,

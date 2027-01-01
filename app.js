@@ -10,6 +10,14 @@ import chatRoute from "./routes/chat.js";
 import cookieParser from "cookie-parser";
 
 const app = express();
+// app.set("trust proxy", 1);
+app.use((req, res, next) => {
+  console.log("Socket IP:", req.socket.remoteAddress);
+  console.log("Express IP:", req.ip);
+  console.log("Forwarded For:", req.headers["x-forwarded-for"]);
+
+  next();
+});
 const PORT = process.env.PORT || 8080;
 
 app.use(express.json({ limit: "1mb" }));

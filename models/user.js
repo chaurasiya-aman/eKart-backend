@@ -1,3 +1,4 @@
+
 import mongoose from "mongoose";
 
 const userSchema = new mongoose.Schema(
@@ -10,7 +11,7 @@ const userSchema = new mongoose.Schema(
     lastName: {
       type: String,
       required: true,
-    }, 
+    },
 
     // cloudinary image url
     profilePic: {
@@ -46,7 +47,7 @@ const userSchema = new mongoose.Schema(
       default: false,
     },
 
-    token: { 
+    token: {
       type: String,
       default: null,
     },
@@ -80,7 +81,7 @@ const userSchema = new mongoose.Schema(
       type: Date,
       default: null,
     },
-
+    
     address: {
       type: String,
     },
@@ -99,12 +100,12 @@ const userSchema = new mongoose.Schema(
 
     about: {
       type: String,
-      default:"",
-    }
+      default: "",
+    },
   },
   { timestamps: true },
 );
 
-//timestamps-> MongoDb will automatically create 2 extra fields createdAt, updatedAt(2 extra fields)
+// timestamps -> MongoDB automatically creates createdAt and updatedAt
 
 export const User = mongoose.model("User", userSchema);

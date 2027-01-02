@@ -2,6 +2,12 @@ import sendMail from "../config/mailer.js";
 import "dotenv/config";
 import { toEmailDeliveryError } from "./emailServiceError.js";
 
+const escapeHtml = (value) =>
+  String(value ?? "").replace(/[&<>"']/g, (character) => {
+    const replacements = { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" };
+    return replacements[character];
+  });
+
 export const verifyEmail = async (token, user) => {
   try {
     const clientUrl = process.env.CLIENT_URL || "http://localhost:5173";
@@ -11,7 +17,7 @@ export const verifyEmail = async (token, user) => {
       subject: "Verify Your Email Address",
       html: `
         <div style="font-family: Arial, sans-serif; line-height: 1.6;">
-          <h2>Hello ${user.firstName},</h2>
+          <h2>Hello ${escapeHtml(user.firstName)},</h2>
           <p>Thank you for registering with eKart.</p>
           <p>Please verify your email address by clicking below:</p>
           <a 
@@ -34,7 +40,6 @@ export const verifyEmail = async (token, user) => {
       `,
     });
 
-    console.log("Verification Email Sent:", info.id);
     return info;
   } catch (error) {
     const deliveryError = toEmailDeliveryError(error);

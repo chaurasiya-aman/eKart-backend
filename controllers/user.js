@@ -120,7 +120,7 @@ export const register = async (req, res) => {
       message: "User registered successfully",
     });
   } catch (error) {
-    console.log("Registration error:", error);
+    console.error("Registration error:", error);
     if (isEmailServiceError(error)) {
       return res.status(503).json({
         success: false,

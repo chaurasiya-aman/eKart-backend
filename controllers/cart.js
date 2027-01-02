@@ -5,7 +5,7 @@ export const getCartProducts = async (req, res) => {
   try {
     const userId = req.user._id;
 
-    const cart = await Cart.findOne({ user: userId }).populate("items.productId");
+    const cart = await Cart.findOne({ user: userId });
 
     if (!cart) {
       return res.status(200).json({
@@ -13,6 +13,14 @@ export const getCartProducts = async (req, res) => {
         cart: [],
       });
     }
+
+    await cart.populate("items.productId");
+    cart.items = cart.items.filter((item) => item.productId);
+    cart.totalPrice = cart.items.reduce(
+      (total, item) => total + item.price * item.quantity,
+      0
+    );
+    await cart.save();
 
     return res.status(200).json({
       success: true,

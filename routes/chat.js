@@ -14,7 +14,8 @@ router.post("/ai", chatLimiter, validateChatRequest, async (req, res) => {
   try {
     let filteredProducts = [];
 
-    if (isShoppingQuery(trimmedPrompt)) {
+    const knownBrands = await Product.distinct("brand");
+    if (isShoppingQuery(trimmedPrompt, knownBrands)) {
       const allProducts = await Product.find().lean();
       filteredProducts = filterProducts(allProducts, trimmedPrompt);
     }

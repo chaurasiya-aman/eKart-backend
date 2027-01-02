@@ -9,7 +9,7 @@ export const SHOPPING_KEYWORDS =
   /mobile|phone|smartphone|laptop|notebook|tablet|ipad|buy|show|find|suggest|recommend|budget|price|under|above|cheap|brand|compare|vs|which/i;
 
 export const CATEGORY_MAP = {
-  mobile: /mobile|phone|smartphone/,
-  laptop: /laptop|notebook|computer/,
-  tab: /tab|tablet|ipad|tablets/,
+  mobile: /\b(mobiles?|phones?|smartphones?)\b/,
+  laptop: /\b(laptops?|notebooks?|computers?)\b/,
+  tab: /\b(tabs?|tablets?|ipads?)\b/,
 };

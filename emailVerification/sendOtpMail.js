@@ -26,7 +26,6 @@ export const sendOTPMail = async (user, otp) => {
       `,
     });
 
-    console.log("OTP Email Sent:", info.id);
     return info;
   } catch (error) {
     const deliveryError = toEmailDeliveryError(error, { otp: true });

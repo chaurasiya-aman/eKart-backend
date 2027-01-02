@@ -38,7 +38,6 @@ const sendMail = async ({ to, subject, text, html }) => {
     requestBody: { raw: encodedMessage },
   });
 
-  console.log("Email sent via Gmail API:", res.data.id);
   return res.data;
 };
 

@@ -3,7 +3,7 @@ import { rateLimit, ipKeyGenerator } from "express-rate-limit";
 const MINUTE = 60 * 1000;
 
 const emailKey = (req) => {
-  const email = req.body?.email || req.params?.email;
+  const email = req.params?.email || req.body?.email;
 
   if (typeof email !== "string" || !email.trim()) {
     return `ip:${ipKeyGenerator(req.ip)}`;

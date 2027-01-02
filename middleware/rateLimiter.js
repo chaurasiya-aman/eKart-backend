@@ -1,66 +1,39 @@
-import { rateLimit } from "express-rate-limit";
+import { rateLimit, ipKeyGenerator } from "express-rate-limit";
 
-const createRateLimiter = (windowMs, limit) => {
-  return rateLimit({
-    windowMs,
-    limit,
-    standardHeaders: "draft-8",
-    legacyHeaders: false,
-  });
-};
+const MINUTE = 60 * 1000;
 
-const normalizeEmail = (req) => {
+const emailKey = (req) => {
   const email = req.body?.email || req.params?.email;
 
   if (typeof email !== "string" || !email.trim()) {
-    return req.ip;
+    return `ip:${ipKeyGenerator(req.ip)}`;
   }
-
   return `email:${email.trim().toLowerCase()}`;
 };
 
-const createAccountRateLimiter = (windowMs, limit) => {
-  return rateLimit({
-    windowMs,
+const createLimiter = (limit, extra = {}) =>
+  rateLimit({
+    windowMs: 15 * MINUTE,
     limit,
-    keyGenerator: normalizeEmail,
     standardHeaders: "draft-8",
     legacyHeaders: false,
+    message: { success: false, message: "Too many requests. Please try again later." },
+    ...extra,
   });
-};
 
-// IP-based rate limiters
-export const registerLimiter = createRateLimiter(15 * 60 * 1000, 5);
+// per IP: generous, per email: strict
+const ipAndEmailLimiter = (limit, extra = {}) => [
+  createLimiter(limit * 10, extra),
+  createLimiter(limit, { ...extra, keyGenerator: emailKey }),
+];
 
-export const verifyEmailLimiter = createRateLimiter(15 * 60 * 1000, 5);
+export const registerLimiter = ipAndEmailLimiter(5);
+export const reVerifyLimiter = ipAndEmailLimiter(3);
+export const loginLimiter = ipAndEmailLimiter(5, { skipSuccessfulRequests: true });
+export const forgotPasswordLimiter = ipAndEmailLimiter(3);
+export const verifyOTPLimiter = ipAndEmailLimiter(5);
+export const changePasswordLimiter = ipAndEmailLimiter(5);
 
-export const reVerifyLimiter = createRateLimiter(15 * 60 * 1000, 3);
-
-export const loginLimiter = createRateLimiter(15 * 60 * 1000, 5);
-
-export const forgotPasswordLimiter = createRateLimiter(15 * 60 * 1000, 3);
-
-export const verifyOTPLimiter = createRateLimiter(15 * 60 * 1000, 5);
-
-export const changePasswordLimiter = createRateLimiter(15 * 60 * 1000, 5);
-
-// Account-based rate limiters
-export const registerAccountLimiter = createAccountRateLimiter(
-  15 * 60 * 1000, 5
-);
-
-export const loginAccountLimiter = createAccountRateLimiter(
-  15 * 60 * 1000, 5
-);
-
-export const reVerifyAccountLimiter = createAccountRateLimiter(
-  15 * 60 * 1000, 3
-);
-
-export const forgotPasswordAccountLimiter = createAccountRateLimiter(
-  15 * 60 * 1000, 3
-);
-
-export const verifyOTPAccountLimiter = createAccountRateLimiter(
-  15 * 60 * 1000, 5
-);
+// no email in these requests, so limit by IP only
+export const verifyEmailLimiter = createLimiter(50);
+export const chatLimiter = createLimiter(10, { windowMs: MINUTE });

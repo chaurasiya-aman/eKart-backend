@@ -7,13 +7,14 @@ import {
   removeCartItem,
   updateCartQuantity,
 } from "../controllers/cart.js";
+import { userLimiter } from "../middleware/rateLimiter.js";
 
 const router = express.Router();
 
 router.get("/", isAuthenticated, getCartProducts);
-router.delete("/", isAuthenticated, clearCart);
-router.post("/add", isAuthenticated, addToCart);
-router.put("/update-qty", isAuthenticated, updateCartQuantity);
-router.delete("/:productId", isAuthenticated, removeCartItem);
+router.delete("/", isAuthenticated, userLimiter, clearCart);
+router.post("/add", isAuthenticated, userLimiter, addToCart);
+router.put("/update-qty", isAuthenticated, userLimiter, updateCartQuantity);
+router.delete("/:productId", isAuthenticated, userLimiter, removeCartItem);
 
 export default router;

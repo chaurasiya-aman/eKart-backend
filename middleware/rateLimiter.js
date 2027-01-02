@@ -11,6 +11,9 @@ const emailKey = (req) => {
   return `email:${email.trim().toLowerCase()}`;
 };
 
+// use only after isAuthenticated
+const userKey = (req) => `user:${req.user._id}`;
+
 const createLimiter = (limit, extra = {}) =>
   rateLimit({
     windowMs: 15 * MINUTE,
@@ -27,6 +30,7 @@ const ipAndEmailLimiter = (limit, extra = {}) => [
   createLimiter(limit, { ...extra, keyGenerator: emailKey }),
 ];
 
+// authentication
 export const registerLimiter = ipAndEmailLimiter(5);
 export const reVerifyLimiter = ipAndEmailLimiter(3);
 export const loginLimiter = ipAndEmailLimiter(5, { skipSuccessfulRequests: true });
@@ -34,6 +38,12 @@ export const forgotPasswordLimiter = ipAndEmailLimiter(3);
 export const verifyOTPLimiter = ipAndEmailLimiter(5);
 export const changePasswordLimiter = ipAndEmailLimiter(5);
 
-// no email in these requests, so limit by IP only
+// public, per IP
 export const verifyEmailLimiter = createLimiter(50);
 export const chatLimiter = createLimiter(10, { windowMs: MINUTE });
+export const publicLimiter = createLimiter(300);
+
+// logged in, per user
+export const userLimiter = createLimiter(200, { keyGenerator: userKey });
+export const uploadLimiter = createLimiter(20, { keyGenerator: userKey });
+export const orderLimiter = createLimiter(10, { keyGenerator: userKey });

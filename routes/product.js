@@ -9,37 +9,21 @@ import {
 import { isAdmin, isAuthenticated } from "../middleware/isAuthenticate.js";
 import { multiUpload } from "../middleware/multer.js";
 import { restrictDemoAdmin } from "../middleware/restrictDemoAdmin.js";
+import {
+  publicLimiter,
+  userLimiter,
+  uploadLimiter,
+} from "../middleware/rateLimiter.js";
 
 const router = express.Router();
 
-router.post(
-  "/add",
-  isAuthenticated,
-  isAdmin,
-  restrictDemoAdmin,
-  multiUpload,
-  addProduct
-);
+// Admin
+router.post("/add", isAuthenticated, isAdmin, restrictDemoAdmin, uploadLimiter, multiUpload, addProduct);
+router.put("/edit/:productId", isAuthenticated, isAdmin, restrictDemoAdmin, uploadLimiter, multiUpload, updateProduct);
+router.delete("/delete/:productId", isAuthenticated, isAdmin, restrictDemoAdmin, userLimiter, deleteProduct);
 
-router.get("/all-products", getAllProduct);
-
-router.delete(
-  "/delete/:productId",
-  isAuthenticated,
-  isAdmin,
-  restrictDemoAdmin,
-  deleteProduct
-);
-
-router.put(
-  "/edit/:productId",
-  isAuthenticated,
-  isAdmin,
-  restrictDemoAdmin,
-  multiUpload,
-  updateProduct
-);
-
-router.get("/:id", getSingleProduct);
+// Public
+router.get("/all-products", publicLimiter, getAllProduct);
+router.get("/:id", publicLimiter, getSingleProduct);
 
 export default router;

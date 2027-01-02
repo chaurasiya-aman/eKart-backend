@@ -12,7 +12,7 @@ import chatRoute from "./routes/chat.js";
 const app = express();
 const PORT = process.env.PORT || 8080;
 
-app.set("trust proxy", 3); // verified from Render logs
+app.set("trust proxy", 3); 
 
 // warns if Render's proxy chain ever changes
 app.use((req, res, next) => {

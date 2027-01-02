@@ -12,6 +12,7 @@ import {
   getUserById,
   login,
   logout,
+  refreshAccessToken, 
   register,
   reVerify,
   updateProfilePic,
@@ -29,6 +30,7 @@ import {
   changePasswordLimiter,
   userLimiter,
   uploadLimiter,
+  publicLimiter, 
 } from "../middleware/rateLimiter.js";
 
 const router = express.Router();
@@ -38,6 +40,7 @@ router.post("/register", registerLimiter, register);
 router.post("/verify/:token", verifyEmailLimiter, verify);
 router.post("/reVerify", reVerifyLimiter, reVerify);
 router.post("/login", loginLimiter, login);
+router.post("/refresh", publicLimiter, refreshAccessToken); 
 router.post("/logout", isAuthenticated, logout);
 router.post("/forgot-password", forgotPasswordLimiter, forgotPassword);
 router.post("/verify-otp/:email", verifyOTPLimiter, verifyOTP);

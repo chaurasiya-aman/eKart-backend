@@ -35,6 +35,15 @@ app.use("/api/v1/product", productRoute);
 app.use("/api/v1/cart", cartRoute);
 app.use("/api/v1/orders", orderRoute);
 
+app.use((err, req, res, next) => {
+  const status = err.name === "MulterError" ? 400 : err.status || 500;
+  if (status === 500) console.error(err);
+
+  res.status(status).json({
+    success: false,
+    message: status === 500 ? "Something went wrong" : err.message,
+  });
+});
 const startServer = async () => {
   try {
     await mongoDB();

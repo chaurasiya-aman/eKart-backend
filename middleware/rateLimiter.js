@@ -11,7 +11,6 @@ const emailKey = (req) => {
   return `email:${email.trim().toLowerCase()}`;
 };
 
-// use only after isAuthenticated
 const userKey = (req) => `user:${req.user._id}`;
 
 const createLimiter = (limit, extra = {}) =>
@@ -24,7 +23,6 @@ const createLimiter = (limit, extra = {}) =>
     ...extra,
   });
 
-// per IP: generous, per email: strict
 const ipAndEmailLimiter = (limit, extra = {}) => [
   createLimiter(limit * 10, extra),
   createLimiter(limit, { ...extra, keyGenerator: emailKey }),

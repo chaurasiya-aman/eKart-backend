@@ -273,6 +273,36 @@ export const reVerify = async (req, res) => {
   }
 };
 
+// REFRESH ACCESS TOKEN
+export const refreshAccessToken = async (req, res) => {
+  try {
+    const { id, sid, rid, type } = jwt.verify(req.cookies.refreshToken, process.env.SECRET_KEY);
+    if (type !== "refresh" || !rid) throw new Error("Wrong token");
+
+    const newId = randomUUID();
+    const session = await Session.findOneAndUpdate(
+      { _id: sid, userId: id, refreshId: rid },
+      { refreshId: newId },
+    );
+
+    if (!session) {
+      await Session.deleteOne({ _id: sid }); 
+      return res.status(401).json({ success: false, message: "Please log in again" });
+    }
+
+    const accessToken = jwt.sign({ id, sid, type: "access" }, process.env.SECRET_KEY, { expiresIn: "15m" });
+    const refreshToken = jwt.sign({ id, sid, type: "refresh", rid: newId }, process.env.SECRET_KEY, { expiresIn: "20d" });
+
+    const options = getCookieOptions();
+    res.cookie("accessToken", accessToken, { ...options, maxAge: 15 * 60 * 1000 });
+    res.cookie("refreshToken", refreshToken, { ...options, maxAge: 20 * 24 * 60 * 60 * 1000 });
+
+    return res.status(200).json({ success: true });
+  } catch {
+    return res.status(401).json({ success: false, message: "Please log in again" });
+  }
+};
+
 // LOGIN
 export const login = async (req, res) => {
   try {
@@ -280,17 +310,14 @@ export const login = async (req, res) => {
     const email = req.body.email?.trim().toLowerCase();
 
     if (!email || !password?.trim()) {
-      return res
-        .status(400)
-        .json({ success: false, message: "All fields are required" });
+      return res.status(400).json({ success: false, message: "All fields are required" });
     }
 
     const user = await User.findOne({ email });
     if (!user) {
       return res.status(404).json({
         success: false,
-        message:
-          "No account is registered with this email. Please sign up first.",
+        message: "No account is registered with this email. Please sign up first.",
       });
     }
 
@@ -310,23 +337,24 @@ export const login = async (req, res) => {
       });
     }
 
-    const session = await Session.create({ userId: user._id });
+    const refreshId = randomUUID(); 
+    const session = await Session.create({ userId: user._id, refreshId }); 
     const payload = { id: user._id, sid: session._id };
 
-    const accessToken = jwt.sign(payload, process.env.SECRET_KEY, {
-      expiresIn: "10d",
-    });
-    const refreshToken = jwt.sign(payload, process.env.SECRET_KEY, {
-      expiresIn: "20d",
-    });
+    const accessToken = jwt.sign(
+      { ...payload, type: "access" },
+      process.env.SECRET_KEY,
+      { expiresIn: "15m" },
+    );
+    const refreshToken = jwt.sign(
+      { ...payload, type: "refresh", rid: refreshId }, 
+      process.env.SECRET_KEY,
+      { expiresIn: "20d" },
+    );
 
     const options = getCookieOptions();
-    const oneDay = 24 * 60 * 60 * 1000;
-    res.cookie("accessToken", accessToken, { ...options, maxAge: 10 * oneDay });
-    res.cookie("refreshToken", refreshToken, {
-      ...options,
-      maxAge: 20 * oneDay,
-    });
+    res.cookie("accessToken", accessToken, { ...options, maxAge: 15 * 60 * 1000 });
+    res.cookie("refreshToken", refreshToken, { ...options, maxAge: 20 * 24 * 60 * 60 * 1000 });
 
     return res.status(200).json({
       success: true,
@@ -338,7 +366,7 @@ export const login = async (req, res) => {
   }
 };
 
-// LOGOUT (the route must use isAuthenticated)
+// LOGOUT 
 export const logout = async (req, res) => {
   try {
     const { sid } = jwt.decode(req.cookies.accessToken);
